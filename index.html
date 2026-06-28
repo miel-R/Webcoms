@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hotspot Voice Call</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; background: #121212; color: #fff; text-align: center; padding: 40px 20px; }
+        .card { background: #1e1e1e; max-width: 400px; margin: 0 auto; padding: 30px; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        button { background: #34c759; color: white; border: none; padding: 15px 30px; font-size: 18px; border-radius: 25px; cursor: pointer; font-weight: bold; width: 100%; transition: 0.2s; }
+        button:hover { background: #2cb04d; }
+        button:disabled { background: #444; color: #888; }
+        #status { margin-top: 20px; color: #a1a1a6; font-size: 14px; }
+        .warning { color: #ff453a; font-size: 13px; margin-top: 15px; display: none; border: 1px solid #ff453a; padding: 10px; border-radius: 8px; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2>Hotspot Coms</h2>
+    <p>Ensure both devices are on the iPhone Hotspot.</p>
+    <button id="startBtn">Join Voice Call</button>
+    <div id="status">Disconnected from signaling server</div>
+    <div id="micWarning" class="warning">⚠️ Microphone access blocked. See instructions below to enable unencrypted local WebRTC.</div>
+</div>
+
+<!-- Audio element to playback the incoming voice from the other device -->
+<audio id="remoteAudio" autoplay></audio>
+
+<script>
+    const startBtn = document.getElementById('startBtn');
+    const statusDiv = document.getElementById('status');
+    const warningDiv = document.getElementById('micWarning');
+    const remoteAudio = document.getElementById('remoteAudio');
+
+    let localStream;
+    let peerConnection;
+    let ws;
+
+    // Use WebRTC without external internet servers (local network data paths only)
+    const rtcConfig = { iceServers: [] }; 
+
+    // Connect back to the iPhone's WebSocket infrastructure dynamically
+    const wsUrl = `ws://${window.location.host}`;
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => { statusDiv.innerText = "Connected to Server. Ready to Join."; };
+    ws.onerror = () => { statusDiv.innerText = "Connection error. Is server running?"; };
+
+    ws.onmessage = async (message) => {
+        const data = JSON.parse(message.data);
+        
+        if (!peerConnection) startCallFlow(false);
+
+        if (data.sdp) {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+            if (data.sdp.type === 'offer') {
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                sendSignaling({ sdp: peerConnection.localDescription });
+            }
+        } else if (data.ice) {
+            try {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(data.ice));
+            } catch (e) { console.error("Error adding ice candidate", e); }
+        }
+    };
+
+    function sendSignaling(data) {
+        if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(data));
+        }
+    }
+
+    startBtn.onclick = () => { startCallFlow(true); };
+
+    async function startCallFlow(isInitiator) {
+        startBtn.disabled = true;
+        statusDiv.innerText = "Requesting Microphone...";
+
+        try {
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            statusDiv.innerText = "Microphone Connected. Establishing Link...";
+        } catch (err) {
+            console.error(err);
+            statusDiv.innerText = "Failed to access microphone.";
+            warningDiv.style.display = "block";
+            return;
+        }
+
+        peerConnection = new RTCPeerConnection(rtcConfig);
+
+        // Add our voice track to the network route
+        localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+        // Listen for remote device's voice track arriving
+        peerConnection.ontrack = (event) => {
+            if (event.streams && event.streams[0]) {
+                remoteAudio.srcObject = event.streams[0];
+                statusDiv.innerText = "🔊 Voice Call Connected & Live!";
+            }
+        };
+
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate) {
+                sendSignaling({ ice: event.candidate });
+            }
+        };
+
+        if (isInitiator) {
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+            sendSignaling({ sdp: peerConnection.localDescription });
+            statusDiv.innerText = "Calling out to peer network...";
+        }
+    }
+</script>
+</body>
+</html>
